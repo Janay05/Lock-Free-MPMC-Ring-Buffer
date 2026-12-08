@@ -102,7 +102,7 @@ Measured values are in the [README](README.md#results); this section covers the 
 
 ### Contention
 
-Every producer performs a CAS on `head_` and every consumer on `tail_`, so those cache lines move between cores on each claim. moodycamel avoids a single shared producer index with per-producer sub-queues, giving up global FIFO order and allocating memory as it grows. Truncated exponential backoff (the `MaxBackoff` parameter) gained about 20% at 4P:4C, which leaves most of the gap unexplained. Next steps are profiling cache-line transfers with hardware counters, and trying a `fetch_add`-based claim (which changes the full/empty semantics).
+Every producer performs a CAS on `head_` and every consumer on `tail_`, so those cache lines move between cores on each claim. moodycamel avoids a single shared producer index with per-producer sub-queues, giving up global FIFO order and allocating memory as it grows. Truncated exponential backoff (the `MaxBackoff` parameter) raises 4P:4C throughput 6-9x at a cap of 1024 pauses, so most of the contended cost is retry pressure on the shared indices. Its effect on latency and fairness is not yet measured, so the default stays at 1. Next steps are profiling cache-line transfers with hardware counters, and trying a `fetch_add`-based claim (which changes the full/empty semantics).
 
 ---
 

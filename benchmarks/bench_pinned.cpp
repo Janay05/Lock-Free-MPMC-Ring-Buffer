@@ -83,8 +83,7 @@ PercentileStats run_one_way_latency_pass(QueueType& queue, size_t warmup, size_t
     std::atomic<bool> stop_consumer{false};
 
     std::thread consumer([&]() {
-        bench::pin(1);
-        affinity::set_current_thread_priority_critical();
+        bench::setup_thread(1);
 
         while (!stop_consumer.load(std::memory_order_relaxed)) {
             LatencyMessage msg{};
@@ -105,8 +104,7 @@ PercentileStats run_one_way_latency_pass(QueueType& queue, size_t warmup, size_t
         }
     });
 
-    bench::pin(0);
-    affinity::set_current_thread_priority_critical();
+    bench::setup_thread(0);
 
     size_t total = warmup + samples;
     for (size_t i = 0; i < total; ++i) {
@@ -245,23 +243,24 @@ double run_contention_topology(size_t p_count, size_t c_count, size_t total_item
     std::vector<QueueStats> c_stats(c_count);
 
     bench::StartGate gate(p_count + c_count);
-    std::atomic<size_t> total_consumed{0};
+    // Each consumer takes a fixed share, counted locally: no shared counter is
+    // updated per item.
+    const size_t items_per_c = total_items / c_count;
     std::atomic<uint64_t> total_sum{0};
 
     // Consumers pinned to distinct physical P-cores starting after producers
     std::vector<std::thread> consumers;
     for (size_t c = 0; c < c_count; ++c) {
         consumers.emplace_back([&, c]() {
-            bench::pin(p_count + c);
-            affinity::set_current_thread_priority_critical();
+            bench::setup_thread(p_count + c);
 
             gate.arrive();
             uint64_t local_sum = 0;
-            while (total_consumed.load(std::memory_order_relaxed) < total_items) {
+            for (size_t got = 0; got < items_per_c;) {
                 uint64_t out = 0;
                 if (rb.try_dequeue(out, c_stats[c])) {
                     local_sum += out;
-                    total_consumed.fetch_add(1, std::memory_order_relaxed);
+                    ++got;
                 } else {
                     cache::cpu_relax();
                 }
@@ -274,8 +273,7 @@ double run_contention_topology(size_t p_count, size_t c_count, size_t total_item
     std::vector<std::thread> producers;
     for (size_t p = 0; p < p_count; ++p) {
         producers.emplace_back([&, p]() {
-            bench::pin(p);
-            affinity::set_current_thread_priority_critical();
+            bench::setup_thread(p);
 
             gate.arrive();
             size_t base = p * items_per_p;
@@ -290,6 +288,11 @@ double run_contention_topology(size_t p_count, size_t c_count, size_t total_item
     for (auto& t : producers) t.join();
     for (auto& t : consumers) t.join();
     const double elapsed_sec = gate.seconds_since_open();
+    const uint64_t n = items_per_p * p_count;
+    if (total_sum.load() != n * (n + 1) / 2) {
+        std::fprintf(stderr, "FATAL: contention checksum mismatch\n");
+        std::abort();
+    }
 
     const QueueStats agg_p = aggregate_stats(p_stats);
     const QueueStats agg_c = aggregate_stats(c_stats);
@@ -335,8 +338,7 @@ void benchmark_bulk_scaling_suite() {
         uint64_t consumer_sum = 0;
 
         std::thread consumer([&]() {
-            bench::pin(1);
-            affinity::set_current_thread_priority_critical();
+            bench::setup_thread(1);
             gate.arrive();
 
             size_t received = 0;
@@ -352,8 +354,7 @@ void benchmark_bulk_scaling_suite() {
             }
         });
 
-        bench::pin(0);
-        affinity::set_current_thread_priority_critical();
+        bench::setup_thread(0);
 
         gate.arrive();
 

@@ -1,6 +1,8 @@
 MPMC ring buffer pinned benchmarks
 Physical cores available (logical CPU ids): 0 2 4 6 8 10 12 14
 Measured TSC period: 0.434028 ns/tick (2.3040 GHz)
+Estimated clock of physical core 0: 5.13 GHz
+Estimated clock of physical core 1: 5.24 GHz
 
 
 ========================================================================
@@ -15,8 +17,8 @@ Measured TSC period: 0.434028 ns/tick (2.3040 GHz)
   Negative TSC Latency Anomalies: 0 / 2000000 observations
 
 --- 10-Run Aggregated True One-Way Handoff Latency ---
-  Mode A (Pure Busy-Poll):      p50: 272.0t (118.1ns) [256.0-272.0t] | p90: 288.0t (125.0ns) | p99: 320.0t (138.9ns) | p99.9: 424.0t (184.0ns) | Worst Max: 1438622.0t (624.4µs)
-  Mode B (_mm_pause Backoff):   p50: 216.0t (93.8ns) [200.0-232.0t] | p90: 288.0t (125.0ns) | p99: 336.0t (145.8ns) | p99.9: 384.0t (166.7ns) | Worst Max: 1405528.0t (610.0µs)
+  Mode A (Pure Busy-Poll):      p50: 256.0t (111.1ns) [256.0-272.0t] | p90: 280.0t (121.5ns) | p99: 288.0t (125.0ns) | p99.9: 304.0t (131.9ns) | Worst Max: 191608.0t (83.2µs)
+  Mode B (_mm_pause Backoff):   p50: 256.0t (111.1ns) [256.0-256.0t] | p90: 288.0t (125.0ns) | p99: 320.0t (138.9ns) | p99.9: 336.0t (145.8ns) | Worst Max: 195720.0t (84.9µs)
 
 ========================================================================
  [BENCHMARK 2] Split Padding Ablation: Spatial Prefetcher Interference
@@ -25,31 +27,31 @@ Measured TSC period: 0.434028 ns/tick (2.3040 GHz)
                Config 3: 128B Slot / 128B Head-Tail Separation
 ========================================================================
 --- 10-Run Aggregated Latency Across Padding Configurations ---
-  Config 1 (64B Slot / 64B HT): p50: 256.0t (111.1ns) [256.0-272.0t] | p90: 288.0t (125.0ns) | p99: 288.0t (125.0ns) | p99.9: 344.0t (149.3ns) | Worst Max: 1303090.0t (565.6µs)
-  Config 2 (64B Slot / 128B HT):p50: 256.0t (111.1ns) [256.0-272.0t] | p90: 288.0t (125.0ns) | p99: 288.0t (125.0ns) | p99.9: 752.0t (326.4ns) | Worst Max: 1378566.0t (598.3µs)
-  Config 3 (128B Slot / 128B HT):p50: 192.0t (83.3ns) [192.0-192.0t] | p90: 272.0t (118.1ns) | p99: 304.0t (131.9ns) | p99.9: 328.0t (142.4ns) | Worst Max: 1520878.0t (660.1µs)
+  Config 1 (64B Slot / 64B HT): p50: 228.0t (99.0ns) [176.0-256.0t] | p90: 280.0t (121.5ns) | p99: 288.0t (125.0ns) | p99.9: 288.0t (125.0ns) | Worst Max: 233746.0t (101.5µs)
+  Config 2 (64B Slot / 128B HT):p50: 180.0t (78.1ns) [176.0-184.0t] | p90: 196.0t (85.1ns) | p99: 272.0t (118.1ns) | p99.9: 288.0t (125.0ns) | Worst Max: 102290.0t (44.4µs)
+  Config 3 (128B Slot / 128B HT):p50: 188.0t (81.6ns) [176.0-256.0t] | p90: 236.0t (102.4ns) | p99: 288.0t (125.0ns) | p99.9: 304.0t (131.9ns) | Worst Max: 139020.0t (60.3µs)
 
 ========================================================================
  [BENCHMARK 3] Empirical Contention Scaling on Physical P-Cores
                Topologies strictly within 8 physical P-cores (no SMT/E-cores)
                Tracking exact CAS collision rate via QueueStats
 ========================================================================
-  - 1P:1C  M ops/s 22.0 [20.3-22.8] | failed CAS: producer 0.0%, consumer 0.0%
-  - 2P:2C  M ops/s 8.3 [8.0-10.3] | failed CAS: producer 32.7%, consumer 30.4%
-  - 4P:4C  M ops/s 5.6 [5.3-5.8] | failed CAS: producer 70.7%, consumer 70.7%
+  - 1P:1C  M ops/s 50.8 [39.2-114.1] | failed CAS: producer 0.0%, consumer 0.0%
+  - 2P:2C  M ops/s 13.0 [12.0-13.4] | failed CAS: producer 33.9%, consumer 37.7%
+  - 4P:4C  M ops/s 7.8 [7.6-7.8] | failed CAS: producer 69.5%, consumer 69.7%
 
 ========================================================================
  [BENCHMARK 4] Bulk Operations Batch Amortization (1P:1C Pinned)
 ========================================================================
-  - batch 1  M items/s 12.5 [11.9-12.8]
-  - batch 8  M items/s 62.2 [58.9-66.3]
-  - batch 16  M items/s 195.0 [163.7-203.2]
-  - batch 32  M items/s 244.6 [221.8-266.7]
+  - batch 1  M items/s 14.0 [12.9-14.3]
+  - batch 8  M items/s 72.3 [35.1-75.9]
+  - batch 16  M items/s 228.7 [214.9-265.2]
+  - batch 32  M items/s 341.4 [318.1-361.4]
 
  [BENCHMARK 5] Spin-wait primitives (includes timer overhead, see empty row)
-  - empty              p50 15.6 ns, p99 17.4 ns, max 13.8 us
-  - cpu_relax (pause)  p50 59.0 ns, p99 62.5 ns, max 640.4 us
-  - this_thread::yield p50 72.9 ns, p99 100.7 ns, max 577.3 us
+  - empty              p50 12.2 ns, p99 13.0 ns, max 6.0 us
+  - cpu_relax (pause)  p50 43.4 ns, p99 45.1 ns, max 6.1 us
+  - this_thread::yield p50 69.4 ns, p99 72.9 ns, max 525.3 us
 
 ========================================================================
  [ALL BENCHMARKS AND ABLATIONS COMPLETED SUCCESSFULLY]

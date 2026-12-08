@@ -9,76 +9,95 @@ A header-only C++20 implementation and performance study of Dmitry Vyukov's boun
 
 ## Results
 
-Intel Core i7-14700HX, Windows 11 (Balanced power plan, AC power), GCC 13.1, `-O3 -march=native`. Each thread is pinned to a different physical P-core at time-critical priority. Raw output of two full sessions is in [`benchmarks/results/`](benchmarks/results/).
+Intel Core i7-14700HX, Windows 11 (Balanced power plan, AC power), GCC 13.1, `-O3 -march=native`. Each thread is pinned to a different physical P-core at time-critical priority; a benchmark aborts if pinning fails. Every run prints the estimated core clock, which was 5.1-5.2 GHz in both sessions below. Raw output of two full sessions is in [`benchmarks/results/`](benchmarks/results/).
+
+The core clock matters: an earlier set of results, taken with the cores at about 3.8 GHz, gave noticeably different numbers. Figures from sessions at different clocks are not comparable.
 
 ### One-way latency, one producer to one consumer
 
-Queue kept near empty; 10 runs of 50,000 samples. Median of the per-run percentiles in ns, shown as session 1 / session 2. Figures include about 16 ns of timer overhead.
+Queue kept near empty; 10 runs of 50,000 samples. Median of the per-run percentiles in ns, shown as session 1 / session 2. Figures include about 12 ns of timer overhead.
 
 | Queue | p50 | p99 | p99.9 |
 |---|---|---|---|
-| **this queue** | 118 / 118 | 138 / 138 | 597 / 145 |
-| rigtorp::MPMCQueue | 105 / 131 | 145 / 180 | 215 / 229 |
-| rigtorp::SPSCQueue | 114 / 118 | 173 / 145 | 180 / 166 |
-| moodycamel::ConcurrentQueue | 277 / 263 | 583 / 527 | 666 / 625 |
-| std::mutex + std::deque (polled) | 694 / 694 | 2555 / 861 | 5666 / 3500 |
+| **this queue** | 118 / 118 | 131 / 138 | 149 / 145 |
+| rigtorp::MPMCQueue | 83 / 86 | 98 / 107 | 131 / 135 |
+| rigtorp::SPSCQueue | 72 / 69 | 93 / 93 | 118 / 121 |
+| moodycamel::ConcurrentQueue | 187 / 201 | 368 / 375 | 569 / 625 |
+| std::mutex + std::deque (polled) | 472 / 472 | 750 / 861 | 2888 / 2777 |
 
-This queue, rigtorp MPMC and rigtorp SPSC are not clearly separable here: their differences are about as large as the variation between runs. Every queue also saw worst-case outliers of 0.5-0.8 ms on this non-isolated system.
+* This queue's median handoff is about 30-35 ns slower than rigtorp's MPMC queue and about 45-50 ns slower than rigtorp's SPSC queue, consistently across runs and sessions. The cause has not been investigated.
+* Every queue saw worst-case outliers of 27-170 µs on this non-isolated system.
 
-### Throughput
+### Throughput with several producers and consumers
 
-Millions of items per second, median of 11 runs, session 1 / session 2. 8-byte payload.
+Millions of items per second, median of 11 runs, session 1 / session 2. 8-byte payload, 2 million items per run. Each consumer takes a fixed share of the items and counts them locally, so the harness adds no shared state, and every run checks a checksum of what was received.
 
-| Queue | 1P:1C | 2P:2C | 4P:4C | 1P:1C, batch 32 |
-|---|---|---|---|---|
-| **this queue** | 112 / 26 | 9.9 / 9.3 | 5.8 / 5.9 | 262 / 279 |
-| rigtorp::MPMCQueue | 60 / 61 | 9.4 / 8.4 | 8.8 / 10.0 | 58 / 57 (no batch API) |
-| rigtorp::SPSCQueue | 231 / 69 | n/a | n/a | 55 / 57 (no batch API) |
-| moodycamel::ConcurrentQueue | 41 / 40 | 24.5 / 26.2 | 23.0 / 22.1 | 204 / 190 |
-| std::mutex + std::deque | 4.7 / 5.7 | 15.8 / 16.7 | 15.0 / 15.0 | 69 / 66 |
+| Queue | 2P:2C | 4P:4C |
+|---|---|---|
+| **this queue** | 12.4 / 17.8 | 8.8 / 10.9 |
+| rigtorp::MPMCQueue | 14.4 / 14.4 | 15.4 / 12.3 |
+| moodycamel::ConcurrentQueue | 97.6 / 92.2 | 165 / 151 |
+| std::mutex + std::deque | 25.7 / 24.6 | 21.6 / 20.9 |
 
-* **Under contention this queue is slow.** At 4P:4C it trails rigtorp and is roughly 4x behind moodycamel. At 2P:2C and 4P:4C it is also behind a mutex.
-* **Contention on the shared indices is part of the cause.** All producers contend on one `head_` and all consumers on one `tail_`, and 65-71% of CAS attempts fail at 4P:4C. Backoff recovers only part of the gap (below).
-* **1P:1C is unstable.** Runs of this queue range from 23 to 119 M/s, so no single figure is representative. The cause is not yet established.
-* **Batching helps.** One CAS per 32 items gives about 260-280 M/s, somewhat above moodycamel's bulk API. The rigtorp batch figures are loops of single-item calls.
+* **Under contention this queue is slow by default.** At 4P:4C it is behind rigtorp, behind a mutex and 14-19x behind moodycamel. About 70% of its CAS attempts fail at 4P:4C.
+* **Backoff changes that substantially** (next section).
+* An earlier version of this harness made every consumer increment one shared counter per item. That added a contended cache line to every queue and hid most of moodycamel's lead; those figures have been withdrawn.
 
 ### Exponential backoff after a failed CAS
 
-With about two thirds of CAS attempts failing at 4P:4C, the obvious fix is to back off exponentially. The last template parameter caps the number of pauses between retries (default 1). Throughput at 4P:4C in M items/s, median of 11 interleaved runs, session 1 / session 2:
+The last template parameter caps the number of pauses between retries (default 1). Throughput in M items/s, median of 11 interleaved runs, session 1 / session 2:
 
 | Max pauses | 1 | 4 | 16 | 64 | 256 | 1024 |
 |---|---|---|---|---|---|---|
-| 4P:4C | 6.0 / 7.1 | 6.7 / 7.9 | 7.1 / 8.4 | 7.4 / 8.6 | 7.5 / 8.7 | 7.6 / 8.7 |
+| 2P:2C | 16.9 / 12.2 | 22.9 / 15.8 | 34.0 / 21.5 | 43.9 / 63.9 | 44.8 / 81.4 | 47.5 / 84.9 |
+| 4P:4C | 11.6 / 7.5 | 13.4 / 8.3 | 19.0 / 13.4 | 44.7 / 33.3 | 53.4 / 53.8 | 66.9 / 65.7 |
 
-A cap of 64 gains about 20% at 4P:4C, with no clear change at 1P:1C or 2P:2C. That is far short of closing the gap to moodycamel, so retry pressure explains only part of the cost. The rest is still unexplained. Removing the next-slot prefetch was also tried and gave no consistent gain. The effect of backoff on tail latency and fairness has not been measured.
+* A cap of 1024 raises 4P:4C throughput about 6-9x, to around 66 M/s. That is ahead of rigtorp and the mutex but still behind moodycamel.
+* So most of the contended cost is retry pressure on `head_` and `tail_`, not the slot handoff itself.
+* **Not yet measured:** what long backoff does to latency and fairness. A thread that backs off for 1024 pauses waits roughly 30 µs, and high throughput may come from threads taking turns in long bursts. Until that is measured, the default stays at 1.
 
 ```cpp
-mpmc::RingBuffer<uint64_t, 4096, 64, 64, /*MaxBackoff=*/64> queue;
+mpmc::RingBuffer<uint64_t, 4096, 64, 64, /*MaxBackoff=*/1024> queue;
 ```
 
 Reproduce with `./build/bench_backoff`.
+
+### One producer, one consumer: the result depends on the run
+
+With an unpaced producer and consumer, a run does not settle at one speed. It falls into a steady state and keeps it for the whole run, and throughput differs several-fold between those states. So there is no single 1P:1C figure for any of these queues. `bench_comparison` runs the five queues interleaved, 20 million items per run, and records the mean queue occupancy the consumer saw (capacity 1024):
+
+| Queue | Typical run | Slow runs |
+|---|---|---|
+| **this queue** | 116-120 M/s, 10 of 22 runs | 26-52 M/s, 9 of 22 runs (3 more at 80-90) |
+| rigtorp::MPMCQueue | 83-85 M/s at occupancy 33-52, 15 of 22 runs | 22-51 M/s, 7 of 22 runs, 6 of them at occupancy 189-1020 |
+| rigtorp::SPSCQueue | 50-73 M/s at occupancy 12-34, 18 of 22 runs | none; instead 4 faster runs at 78-126 M/s, occupancy 35-48 |
+
+* rigtorp's SPSC queue is mostly *slower* here than the MPMC queues. When the consumer keeps the queue nearly empty, it reads the same cache lines the producer is writing, and the two cores pass lines back and forth. In a separate test, runs where its queue happened to stay nearly full reached 420-490 M/s.
+* For this queue, occupancy does not separate fast runs from slow ones (slow runs ranged from 6 to 1015), so the cause of its slow runs is not yet known.
+* Batching avoids the problem: one CAS per 32 items gives 357-360 M/s, against 211-256 M/s for moodycamel's bulk API. rigtorp has no batch API, so its batch figures (47-85 M/s) are loops of single-item calls.
+* With more than one producer and consumer, contention on the shared indices dominates and runs are far more consistent.
 
 ### Ablations (this queue, p50 one-way, session 1 / session 2)
 
 | Variant | p50 ns |
 |---|---|
-| Consumer busy-polls | 118 / 111 |
-| Consumer executes `pause` while polling | 94 / 76 |
-| 64-byte slots, 64-byte index separation | 111 / 111 |
-| 64-byte slots, 128-byte index separation | 111 / 111 |
-| 128-byte slots, 128-byte index separation | 83 / 80 |
+| Consumer busy-polls | 111 / 111 |
+| Consumer executes `pause` while polling | 111 / 111 |
+| 64-byte slots, 64-byte index separation | 99 / 111 |
+| 64-byte slots, 128-byte index separation | 78 / 111 |
+| 128-byte slots, 128-byte index separation | 82 / 111 |
 
-* Polling with `pause` had a lower median than pure busy-polling in both sessions, though individual runs overlap.
-* Separating `head_` and `tail_` by 128 bytes made no measurable difference to the median.
-* 128-byte slots lowered the median by about 30 ns. Adjacent-line prefetching between neighbouring slots is a possible explanation, not yet verified with hardware counters. The default remains 64 bytes.
+No variant was consistently better. Lower figures in one session did not repeat in the other, and these variants run one after another rather than interleaved, so drift could explain the differences. An earlier session at a lower core clock favoured `pause` and 128-byte slots; that has not reproduced.
 
-Measured primitive costs (p50, including timer overhead): `pause` 59 ns, `std::this_thread::yield()` 73-94 ns.
+Measured primitive costs (p50, including about 12 ns of timer overhead): `pause` 43 ns (about 165 core cycles), `std::this_thread::yield()` 69-73 ns.
 
 ### Limitations
 
 * Windows only, with no core isolation. There are no bare-metal Linux measurements yet.
 * One machine. AArch64 is cross-compiled in CI but has not been run on ARM hardware.
+* The core clock is estimated, not controlled. Turbo and power management can still change it during a session.
 * Latency is measured with paced traffic; it says nothing about latency under load.
+* Only the 1P:1C comparison and the backoff sweep interleave their configurations. The other tests run each configuration as a block.
 * The latency histogram has coarse (6-12%) buckets and reports each bucket's lower bound.
 * In the rigtorp SPSC latency pass the end timestamp is taken before the payload is copied out, which slightly favours it.
 

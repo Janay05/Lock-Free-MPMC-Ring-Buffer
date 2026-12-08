@@ -9,6 +9,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <string>
 #include <vector>
 
@@ -41,13 +42,61 @@ inline void pin(std::size_t index) {
             std::fprintf(stderr, "WARNING: only %zu physical cores; threads share cores, results invalid\n", cores);
         }
     }
-    mpmc::affinity::pin_current_thread_to_physical_core(static_cast<uint32_t>(index % cores));
+    if (!mpmc::affinity::pin_current_thread_to_physical_core(static_cast<uint32_t>(index % cores))) {
+        std::fprintf(stderr, "FATAL: could not pin thread to physical core %zu\n", index % cores);
+        std::abort();
+    }
+}
+
+// Raise the calling thread's priority. Failure (e.g. SCHED_FIFO without
+// privileges on Linux) does not invalidate results outright, but is reported.
+inline void prioritize() {
+    if (!mpmc::affinity::set_current_thread_priority_critical()) {
+        static std::atomic<bool> warned{false};
+        if (!warned.exchange(true)) {
+            std::fprintf(stderr, "WARNING: could not raise thread priority; expect more noise\n");
+        }
+    }
+}
+
+// Pin, then prioritize.
+inline void setup_thread(std::size_t index) {
+    pin(index);
+    prioritize();
+}
+
+// Core clock of the calling thread's core, estimated from a chain of dependent
+// 64-bit multiplies (3-cycle latency on Intel and AMD cores) timed with the TSC.
+// The TSC runs at a fixed rate, so results taken at different core clocks are
+// not comparable; print it per run. (Add-immediate chains are unsuitable: recent
+// Intel cores execute several per cycle.)
+inline double core_ghz() {
+#if defined(MPMC_ARCH_X86)
+    constexpr uint64_t kIters = 10'000'000; // 10 dependent imuls per iteration
+    const uint64_t t0 = mpmc::cache::rdtsc_start();
+    uint64_t n = kIters, acc = 3;
+    __asm__ volatile(
+        "1:\n\t"
+        "imul %1, %1\n\timul %1, %1\n\timul %1, %1\n\timul %1, %1\n\timul %1, %1\n\t"
+        "imul %1, %1\n\timul %1, %1\n\timul %1, %1\n\timul %1, %1\n\timul %1, %1\n\t"
+        "dec %0\n\tjnz 1b"
+        : "+r"(n), "+r"(acc));
+    const uint64_t t1 = mpmc::cache::rdtsc_end();
+    return 30.0 * kIters / (static_cast<double>(t1 - t0) * ns_per_tick());
+#else
+    return 0.0;
+#endif
 }
 
 inline void print_host() {
     std::printf("Physical cores available (logical CPU ids):");
     for (uint32_t cpu : mpmc::affinity::physical_core_cpus()) std::printf(" %u", cpu);
-    std::printf("\nMeasured TSC period: %.6f ns/tick (%.4f GHz)\n\n", ns_per_tick(), 1.0 / ns_per_tick());
+    std::printf("\nMeasured TSC period: %.6f ns/tick (%.4f GHz)\n", ns_per_tick(), 1.0 / ns_per_tick());
+    for (std::size_t core : {std::size_t{0}, std::size_t{1}}) {
+        pin(core);
+        std::printf("Estimated clock of physical core %zu: %.2f GHz\n", core, core_ghz());
+    }
+    std::printf("\n");
     std::fflush(stdout);
 }
 

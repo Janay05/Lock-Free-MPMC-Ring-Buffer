@@ -17,25 +17,24 @@ template <uint32_t MaxBackoff>
 double run(std::size_t pairs) {
     mpmc::RingBuffer<uint64_t, 4096, 64, 64, MaxBackoff> q;
     bench::StartGate gate(2 * pairs);
-    std::atomic<std::size_t> consumed{0};
+    // Each consumer takes a fixed share, counted locally.
+    const std::size_t per_consumer = kItems / pairs;
     std::vector<std::thread> threads;
 
     for (std::size_t i = 0; i < pairs; ++i) {
         threads.emplace_back([&, i] {
-            bench::pin(i);
-            mpmc::affinity::set_current_thread_priority_critical();
+            bench::setup_thread(i);
             gate.arrive();
             for (std::size_t j = 0; j < kItems / pairs; ++j) {
                 while (!q.try_enqueue(static_cast<uint64_t>(j))) mpmc::cache::cpu_relax();
             }
         });
         threads.emplace_back([&, i] {
-            bench::pin(pairs + i);
-            mpmc::affinity::set_current_thread_priority_critical();
+            bench::setup_thread(pairs + i);
             gate.arrive();
             uint64_t item = 0;
-            while (consumed.load(std::memory_order_relaxed) < kItems) {
-                if (q.try_dequeue(item)) consumed.fetch_add(1, std::memory_order_relaxed);
+            for (std::size_t got = 0; got < per_consumer;) {
+                if (q.try_dequeue(item)) ++got;
                 else mpmc::cache::cpu_relax();
             }
         });

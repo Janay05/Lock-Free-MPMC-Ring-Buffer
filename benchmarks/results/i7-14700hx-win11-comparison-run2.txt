@@ -1,6 +1,8 @@
 Lock-free queue comparison
 Physical cores available (logical CPU ids): 0 2 4 6 8 10 12 14
 Measured TSC period: 0.434028 ns/tick (2.3040 GHz)
+Estimated clock of physical core 0: 5.16 GHz
+Estimated clock of physical core 1: 5.18 GHz
 
 [1/5] Benchmarking mpmc::RingBuffer (Ours - In-line Value Mode)...
       [DONE] mpmc::RingBuffer
@@ -12,6 +14,7 @@ Measured TSC period: 0.434028 ns/tick (2.3040 GHz)
       [DONE] moodycamel::ConcurrentQueue
 [5/5] Benchmarking MutexDequeQueue (std::mutex + std::deque)...
       [DONE] std::mutex + std::deque
+[1P:1C] Interleaved streaming throughput, 11 rounds...
 
 
 =======================================================================================================================
@@ -20,18 +23,26 @@ Measured TSC period: 0.434028 ns/tick (2.3040 GHz)
 =======================================================================================================================
 Queue Implementation        p50 [min-max]         p90               p99               p99.9             Worst Max         
 --------------------------------------------------------------------------------------------------------------------------
-mpmc::RingBuffer (Ours)     272t (118ns) [272-272t]304t / 131ns      320t / 138ns      336t / 145ns      1299982t / 564228ns
-rigtorp::MPMCQueue          304t (131ns) [272-304t]352t / 152ns      416t / 180ns      528t / 229ns      1308750t / 568034ns
-rigtorp::SPSCQueue          272t (118ns) [224-432t]328t / 142ns      336t / 145ns      384t / 166ns      1390910t / 603693ns
-moodycamel::ConcurrentQueue 608t (263ns) [432-672t]656t / 284ns      1216t / 527ns     1440t / 625ns     1468368t / 637312ns
-std::mutex + std::deque     1600t (694ns) [1408-1600t]1664t / 722ns     1984t / 861ns     8064t / 3500ns    1738102t / 754384ns
+mpmc::RingBuffer (Ours)     272t (118ns) [272-272t]304t / 131ns      320t / 138ns      336t / 145ns      182152t / 79059ns 
+rigtorp::MPMCQueue          200t (86ns) [192-208t]228t / 98ns       248t / 107ns      312t / 135ns      382852t / 166168ns
+rigtorp::SPSCQueue          160t (69ns) [160-168t]168t / 72ns       216t / 93ns       280t / 121ns      87872t / 38138ns  
+moodycamel::ConcurrentQueue 464t (201ns) [448-480t]488t / 211ns      864t / 375ns      1440t / 625ns     195438t / 84825ns 
+std::mutex + std::deque     1088t (472ns) [1024-1088t]1408t / 611ns     1984t / 861ns     6400t / 2777ns    205588t / 89230ns 
 
 
 TABLE 2: THROUGHPUT, M ops/s, median [min-max] of 11 runs
 Queue                         1P:1C                   2P:2C                   4P:4C                   1P:1C batch=32          
 ------------------------------------------------------------------------------------------------------------------------------
-mpmc::RingBuffer (Ours)       26.3 [24.5-111.4]       9.3 [7.1-10.0]          5.9 [5.2-6.1]           278.5 [254.1-309.6]     
-rigtorp::MPMCQueue            60.8 [16.5-64.5]        8.4 [8.3-9.0]           10.0 [9.4-10.5]         56.5 [47.7-61.4]        
-rigtorp::SPSCQueue            69.1 [30.9-123.3]       N/A                     N/A                     56.9 [47.3-71.3]        
-moodycamel::ConcurrentQueue   40.3 [32.2-42.2]        26.2 [24.1-27.7]        22.1 [21.6-25.1]        189.7 [136.6-245.4]     
-std::mutex + std::deque       5.7 [3.5-7.7]           16.7 [15.0-18.8]        15.0 [13.5-15.6]        65.7 [42.6-94.1]        
+mpmc::RingBuffer (Ours)       117.3 [26.2-119.5]      17.8 [15.0-19.5]        10.9 [10.6-11.4]        357.1 [331.9-365.6]     
+rigtorp::MPMCQueue            84.0 [22.5-85.1]        14.4 [13.8-14.7]        12.3 [11.8-12.3]        85.2 [79.7-86.5]        
+rigtorp::SPSCQueue            68.4 [62.7-126.5]       N/A                     N/A                     55.6 [52.7-352.1]       
+moodycamel::ConcurrentQueue   57.3 [56.3-60.3]        92.2 [78.6-100.2]       150.9 [109.8-186.1]     210.6 [184.9-262.0]     
+std::mutex + std::deque       4.4 [3.8-6.8]           24.6 [24.1-25.5]        20.9 [17.9-22.4]        68.8 [45.4-118.1]       
+
+
+TABLE 3: 1P:1C RUNS, sorted by throughput: M ops/s @ mean queue occupancy
+mpmc::RingBuffer (Ours)        26@1015 36@969 46@842 48@932 52@839 117@834 118@883 118@873 118@839 119@878 120@879
+rigtorp::MPMCQueue             22@1020 35@553 36@506 43@371 83@52 84@45 84@40 84@38 85@51 85@36 85@40
+rigtorp::SPSCQueue             63@24 65@26 65@28 66@25 68@29 68@30 69@28 73@31 73@34 126@48 126@46
+moodycamel::ConcurrentQueue    56@8202683 57@8458733 57@8372872 57@8269836 57@8286743 57@8274409 58@8311843 58@8362013 58@8348363 59@8255192 60@8406749
+std::mutex + std::deque        4@70 4@85 4@134 4@145 4@144 4@197 5@117 6@143 6@151 6@365 7@308

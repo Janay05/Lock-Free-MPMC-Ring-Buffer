@@ -19,6 +19,10 @@
 #include <condition_variable>
 #include <algorithm>
 #include <tuple>
+#include <cstdio>
+#include <cstdlib>
+#include <memory>
+#include <optional>
 
 struct LatencyMessage {
     uint64_t send_tsc{0};
@@ -117,12 +121,22 @@ public:
         return to_pop;
     }
 
+    size_t size() const {
+        std::lock_guard<std::mutex> lock(mutex_);
+        return deque_.size();
+    }
+
 private:
-    std::mutex mutex_;
+    mutable std::mutex mutex_;
     std::condition_variable cv_full_;
     std::condition_variable cv_empty_;
     std::deque<T> deque_;
     size_t capacity_;
+};
+
+struct PipeRun {
+    double mops{0};
+    double occupancy{0}; // mean items in the queue, sampled every 4096 dequeues
 };
 
 struct FullQueueResult {
@@ -130,6 +144,7 @@ struct FullQueueResult {
     std::string pattern;
     AggregatedLatency latency;
     bench::Summary spsc_pipelined_mops{};
+    std::vector<PipeRun> pipe_runs;
     bench::Summary mpmc_2p2c_mops{};
     bench::Summary mpmc_4p4c_mops{};
     bench::Summary bulk_batch32_mops{};
@@ -147,8 +162,7 @@ LatencyStats measure_one_way_pass(QueueType& q, size_t warmup, size_t samples) {
     std::atomic<bool> stop_consumer{false};
 
     std::thread consumer([&]() {
-        bench::pin(1);
-        mpmc::affinity::set_current_thread_priority_critical();
+        bench::setup_thread(1);
 
         while (!stop_consumer.load(std::memory_order_relaxed)) {
             LatencyMessage msg{};
@@ -171,8 +185,7 @@ LatencyStats measure_one_way_pass(QueueType& q, size_t warmup, size_t samples) {
         }
     });
 
-    bench::pin(0);
-    mpmc::affinity::set_current_thread_priority_critical();
+    bench::setup_thread(0);
 
     size_t total = warmup + samples;
     for (size_t i = 0; i < total; ++i) {
@@ -215,8 +228,7 @@ LatencyStats measure_rigtorp_spsc_pass(rigtorp::SPSCQueue<LatencyMessage>& q, si
     std::atomic<bool> stop_consumer{false};
 
     std::thread consumer([&]() {
-        bench::pin(1);
-        mpmc::affinity::set_current_thread_priority_critical();
+        bench::setup_thread(1);
 
         while (!stop_consumer.load(std::memory_order_relaxed)) {
             auto* front = q.front();
@@ -234,8 +246,7 @@ LatencyStats measure_rigtorp_spsc_pass(rigtorp::SPSCQueue<LatencyMessage>& q, si
         }
     });
 
-    bench::pin(0);
-    mpmc::affinity::set_current_thread_priority_critical();
+    bench::setup_thread(0);
 
     size_t total = warmup + samples;
     for (size_t i = 0; i < total; ++i) {
@@ -274,8 +285,7 @@ LatencyStats measure_moodycamel_pass(moodycamel::ConcurrentQueue<LatencyMessage>
     std::atomic<bool> stop_consumer{false};
 
     std::thread consumer([&]() {
-        bench::pin(1);
-        mpmc::affinity::set_current_thread_priority_critical();
+        bench::setup_thread(1);
         moodycamel::ConsumerToken ctok(q);
 
         while (!stop_consumer.load(std::memory_order_relaxed)) {
@@ -292,8 +302,7 @@ LatencyStats measure_moodycamel_pass(moodycamel::ConcurrentQueue<LatencyMessage>
         }
     });
 
-    bench::pin(0);
-    mpmc::affinity::set_current_thread_priority_critical();
+    bench::setup_thread(0);
     moodycamel::ProducerToken ptok(q);
 
     size_t total = warmup + samples;
@@ -327,208 +336,162 @@ LatencyStats measure_moodycamel_pass(moodycamel::ConcurrentQueue<LatencyMessage>
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
-// 2. Streaming Pipelined Throughput (1P:1C, physical core 0 -> 1)
+// 2. Streaming Throughput (1P:1C, physical core 0 -> 1)
+//
+// An unpaced producer and consumer do not settle at one speed: each run falls
+// into a steady state (queue near empty, partly full, or pinned at full) that
+// it keeps for the whole run, and throughput differs several-fold between those
+// states. So every run also reports the mean queue occupancy the consumer saw.
 // ─────────────────────────────────────────────────────────────────────────────
-template <typename QueueType>
-double bench_spsc_pipelined_throughput(QueueType& q) {
-    constexpr size_t TOTAL = 2'000'000;
-    bench::StartGate gate(2);
-    uint64_t consumer_sum = 0;
-
-    std::thread consumer([&]() {
-        bench::pin(1);
-        mpmc::affinity::set_current_thread_priority_critical();
-
-        gate.arrive();
-
-        size_t received = 0;
-        while (received < TOTAL) {
-            uint64_t item = 0;
-            if constexpr (requires { q.try_dequeue(item); }) {
-                if (q.try_dequeue(item)) {
-                    consumer_sum += item;
-                    ++received;
-                } else {
-                    mpmc::cache::cpu_relax();
-                }
-            } else if constexpr (requires { q.try_pop(item); }) {
-                if (q.try_pop(item)) {
-                    consumer_sum += item;
-                    ++received;
-                } else {
-                    mpmc::cache::cpu_relax();
-                }
-            } else if constexpr (requires { q.front(); }) {
-                auto* front = q.front();
-                if (front) {
-                    consumer_sum += *front;
-                    q.pop();
-                    ++received;
-                } else {
-                    mpmc::cache::cpu_relax();
-                }
-            }
-        }
-    });
-
-    bench::pin(0);
-    mpmc::affinity::set_current_thread_priority_critical();
-
-    gate.arrive();
-
-    for (size_t i = 0; i < TOTAL; ++i) {
-        if constexpr (requires { q.try_enqueue(static_cast<uint64_t>(i + 1)); }) {
-            while (!q.try_enqueue(static_cast<uint64_t>(i + 1))) mpmc::cache::cpu_relax();
-        } else if constexpr (requires { q.try_push(static_cast<uint64_t>(i + 1)); }) {
-            while (!q.try_push(static_cast<uint64_t>(i + 1))) mpmc::cache::cpu_relax();
-        }
-    }
-
-    consumer.join();
-    const double elapsed_sec = gate.seconds_since_open();
-    return (static_cast<double>(TOTAL) / elapsed_sec) / 1e6;
+template <typename Q>
+double occupancy(const Q& q) {
+    if constexpr (requires { q.size_approx(); }) return static_cast<double>(q.size_approx());
+    else return static_cast<double>(q.size());
 }
 
-double bench_moodycamel_pipelined_throughput(moodycamel::ConcurrentQueue<uint64_t>& q) {
-    constexpr size_t TOTAL = 2'000'000;
+constexpr size_t kPipeItems = 20'000'000;
+
+inline void check_sum(uint64_t got, uint64_t expected, const char* where) {
+    if (got != expected) {
+        std::fprintf(stderr, "FATAL: %s checksum %llu, expected %llu\n", where,
+                     static_cast<unsigned long long>(got), static_cast<unsigned long long>(expected));
+        std::abort();
+    }
+}
+
+// pop(item) and push(item) wrap each queue's API.
+template <typename QueueType, typename Push, typename Pop>
+PipeRun pipelined_run(QueueType& q, Push push, Pop pop) {
+    constexpr size_t TOTAL = kPipeItems;
     bench::StartGate gate(2);
-    uint64_t consumer_sum = 0;
+    PipeRun result;
+    uint64_t sum_out = 0;
 
     std::thread consumer([&]() {
-        bench::pin(1);
-        mpmc::affinity::set_current_thread_priority_critical();
-        moodycamel::ConsumerToken ctok(q);
-
+        bench::setup_thread(1);
         gate.arrive();
-
-        size_t received = 0;
+        // All consumer state is local, so the hot loop touches no cache line
+        // that the producer thread also uses.
+        size_t received = 0, samples = 0;
+        uint64_t sum = 0;
+        double occ = 0;
         while (received < TOTAL) {
             uint64_t item = 0;
-            if (q.try_dequeue(ctok, item)) {
-                consumer_sum += item;
-                ++received;
+            if (pop(item)) {
+                sum += item;
+                if ((++received & 4095) == 0) { occ += occupancy(q); ++samples; }
             } else {
                 mpmc::cache::cpu_relax();
             }
         }
+        sum_out = sum;
+        result.occupancy = occ / static_cast<double>(samples);
     });
 
-    bench::pin(0);
-    mpmc::affinity::set_current_thread_priority_critical();
-    moodycamel::ProducerToken ptok(q);
-
+    bench::setup_thread(0);
     gate.arrive();
-
-    for (size_t i = 0; i < TOTAL; ++i) {
-        q.enqueue(ptok, static_cast<uint64_t>(i + 1));
-    }
+    for (size_t i = 0; i < TOTAL; ++i) push(static_cast<uint64_t>(i + 1));
 
     consumer.join();
-    const double elapsed_sec = gate.seconds_since_open();
-    return (static_cast<double>(TOTAL) / elapsed_sec) / 1e6;
+    result.mops = (static_cast<double>(TOTAL) / gate.seconds_since_open()) / 1e6;
+    check_sum(sum_out, static_cast<uint64_t>(TOTAL) * (TOTAL + 1) / 2, "1P:1C");
+    return result;
+}
+
+template <typename QueueType>
+PipeRun bench_spsc_pipelined_throughput(QueueType& q) {
+    return pipelined_run(q,
+        [&](uint64_t v) {
+            if constexpr (requires { q.try_enqueue(v); }) { while (!q.try_enqueue(v)) mpmc::cache::cpu_relax(); }
+            else { while (!q.try_push(v)) mpmc::cache::cpu_relax(); }
+        },
+        [&](uint64_t& v) {
+            if constexpr (requires { q.try_dequeue(v); }) return q.try_dequeue(v);
+            else return q.try_pop(v);
+        });
+}
+
+PipeRun bench_moodycamel_pipelined_throughput(moodycamel::ConcurrentQueue<uint64_t>& q) {
+    std::optional<moodycamel::ProducerToken> ptok; // created on the producer thread
+    std::optional<moodycamel::ConsumerToken> ctok; // created on the consumer thread
+    return pipelined_run(q,
+        [&](uint64_t v) { if (!ptok) ptok.emplace(q); q.enqueue(*ptok, v); },
+        [&](uint64_t& v) { if (!ctok) ctok.emplace(q); return q.try_dequeue(*ctok, v); });
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
 // 3. Multi-Core Contention Throughput (2P:2C & 4P:4C on Physical P-Cores)
+//
+// Each consumer takes a fixed share of the items and counts them locally, so
+// no shared counter is updated per item. Items are interchangeable, so every
+// consumer reaches its share once all producers have finished.
 // ─────────────────────────────────────────────────────────────────────────────
-template <typename QueueType>
-double bench_topology_throughput(QueueType& q, size_t producers, size_t consumers) {
+template <typename MakePush, typename MakePop>
+double topology_run(size_t producers, size_t consumers, MakePush make_push, MakePop make_pop) {
     constexpr size_t TOTAL_OPS = 2'000'000;
     const size_t ops_per_producer = TOTAL_OPS / producers;
+    const size_t ops_per_consumer = TOTAL_OPS / consumers;
 
     bench::StartGate gate(producers + consumers);
-    std::atomic<size_t> consumed{0};
-
+    std::atomic<uint64_t> total_sum{0};
     std::vector<std::thread> threads;
     threads.reserve(producers + consumers);
 
     for (size_t i = 0; i < consumers; ++i) {
         threads.emplace_back([&, i]() {
-            bench::pin(producers + i);
-            mpmc::affinity::set_current_thread_priority_critical();
-
+            bench::setup_thread(producers + i);
+            auto pop = make_pop();
             gate.arrive();
-
-            while (consumed.load(std::memory_order_relaxed) < TOTAL_OPS) {
-                uint64_t item = 0;
-                if constexpr (requires { q.try_dequeue(item); }) {
-                    if (q.try_dequeue(item)) consumed.fetch_add(1, std::memory_order_relaxed);
-                    else mpmc::cache::cpu_relax();
-                } else if constexpr (requires { q.try_pop(item); }) {
-                    if (q.try_pop(item)) consumed.fetch_add(1, std::memory_order_relaxed);
-                    else mpmc::cache::cpu_relax();
-                }
+            uint64_t sum = 0, item = 0;
+            for (size_t got = 0; got < ops_per_consumer;) {
+                if (pop(item)) { sum += item; ++got; }
+                else mpmc::cache::cpu_relax();
             }
+            total_sum.fetch_add(sum, std::memory_order_relaxed);
         });
     }
-
     for (size_t i = 0; i < producers; ++i) {
         threads.emplace_back([&, i]() {
-            bench::pin(i);
-            mpmc::affinity::set_current_thread_priority_critical();
-
+            bench::setup_thread(i);
+            auto push = make_push();
             gate.arrive();
-
-            for (size_t j = 0; j < ops_per_producer; ++j) {
-                if constexpr (requires { q.try_enqueue(static_cast<uint64_t>(j)); }) {
-                    while (!q.try_enqueue(static_cast<uint64_t>(j))) mpmc::cache::cpu_relax();
-                } else if constexpr (requires { q.try_push(static_cast<uint64_t>(j)); }) {
-                    while (!q.try_push(static_cast<uint64_t>(j))) mpmc::cache::cpu_relax();
-                }
-            }
+            for (size_t j = 0; j < ops_per_producer; ++j) push(static_cast<uint64_t>(j));
         });
     }
-
 
     for (auto& t : threads) t.join();
     const double elapsed_sec = gate.seconds_since_open();
+    check_sum(total_sum.load(), producers * (ops_per_producer * (ops_per_producer - 1) / 2), "MPMC");
     return (static_cast<double>(TOTAL_OPS) / elapsed_sec) / 1e6;
 }
 
+template <typename QueueType>
+double bench_topology_throughput(QueueType& q, size_t producers, size_t consumers) {
+    return topology_run(producers, consumers,
+        [&] {
+            return [&](uint64_t v) {
+                if constexpr (requires { q.try_enqueue(v); }) { while (!q.try_enqueue(v)) mpmc::cache::cpu_relax(); }
+                else { while (!q.try_push(v)) mpmc::cache::cpu_relax(); }
+            };
+        },
+        [&] {
+            return [&](uint64_t& v) {
+                if constexpr (requires { q.try_dequeue(v); }) return q.try_dequeue(v);
+                else return q.try_pop(v);
+            };
+        });
+}
+
 double bench_moodycamel_topology(moodycamel::ConcurrentQueue<uint64_t>& q, size_t producers, size_t consumers) {
-    constexpr size_t TOTAL_OPS = 2'000'000;
-    const size_t ops_per_producer = TOTAL_OPS / producers;
-
-    bench::StartGate gate(producers + consumers);
-    std::atomic<size_t> consumed{0};
-
-    std::vector<std::thread> threads;
-    threads.reserve(producers + consumers);
-
-    for (size_t i = 0; i < consumers; ++i) {
-        threads.emplace_back([&, i]() {
-            bench::pin(producers + i);
-            mpmc::affinity::set_current_thread_priority_critical();
-            moodycamel::ConsumerToken ctok(q);
-
-            gate.arrive();
-
-            while (consumed.load(std::memory_order_relaxed) < TOTAL_OPS) {
-                uint64_t item = 0;
-                if (q.try_dequeue(ctok, item)) consumed.fetch_add(1, std::memory_order_relaxed);
-                else mpmc::cache::cpu_relax();
-            }
+    return topology_run(producers, consumers,
+        [&] {
+            return [&q, tok = std::make_shared<moodycamel::ProducerToken>(q)](uint64_t v) { q.enqueue(*tok, v); };
+        },
+        [&] {
+            return [&q, tok = std::make_shared<moodycamel::ConsumerToken>(q)](uint64_t& v) {
+                return q.try_dequeue(*tok, v);
+            };
         });
-    }
-
-    for (size_t i = 0; i < producers; ++i) {
-        threads.emplace_back([&, i]() {
-            bench::pin(i);
-            mpmc::affinity::set_current_thread_priority_critical();
-            moodycamel::ProducerToken ptok(q);
-
-            gate.arrive();
-
-            for (size_t j = 0; j < ops_per_producer; ++j) {
-                q.enqueue(ptok, static_cast<uint64_t>(j));
-            }
-        });
-    }
-
-
-    for (auto& t : threads) t.join();
-    const double elapsed_sec = gate.seconds_since_open();
-    return (static_cast<double>(TOTAL_OPS) / elapsed_sec) / 1e6;
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -545,8 +508,7 @@ double bench_bulk_throughput(QueueType& q) {
     bench::StartGate gate(2);
 
     std::thread consumer([&]() {
-        bench::pin(1);
-        mpmc::affinity::set_current_thread_priority_critical();
+        bench::setup_thread(1);
 
         gate.arrive();
 
@@ -574,8 +536,7 @@ double bench_bulk_throughput(QueueType& q) {
         }
     });
 
-    bench::pin(0);
-    mpmc::affinity::set_current_thread_priority_critical();
+    bench::setup_thread(0);
 
     gate.arrive();
 
@@ -617,8 +578,7 @@ double bench_moodycamel_bulk(moodycamel::ConcurrentQueue<uint64_t>& q) {
     bench::StartGate gate(2);
 
     std::thread consumer([&]() {
-        bench::pin(1);
-        mpmc::affinity::set_current_thread_priority_critical();
+        bench::setup_thread(1);
         moodycamel::ConsumerToken ctok(q);
 
         gate.arrive();
@@ -633,8 +593,7 @@ double bench_moodycamel_bulk(moodycamel::ConcurrentQueue<uint64_t>& q) {
         }
     });
 
-    bench::pin(0);
-    mpmc::affinity::set_current_thread_priority_critical();
+    bench::setup_thread(0);
     moodycamel::ProducerToken ptok(q);
 
     gate.arrive();
@@ -675,10 +634,6 @@ int main() {
         }
         res.latency = aggregate_10_runs(runs);
 
-        res.spsc_pipelined_mops = bench::repeat([] {
-            mpmc::RingBuffer<uint64_t, 1024> spsc_q;
-            return bench_spsc_pipelined_throughput(spsc_q);
-        });
 
         res.mpmc_2p2c_mops = bench::repeat([] {
             mpmc::RingBuffer<uint64_t, 4096> mpmc_2p_q;
@@ -713,10 +668,6 @@ int main() {
         }
         res.latency = aggregate_10_runs(runs);
 
-        res.spsc_pipelined_mops = bench::repeat([] {
-            rigtorp::MPMCQueue<uint64_t> spsc_q(1024);
-            return bench_spsc_pipelined_throughput(spsc_q);
-        });
 
         res.mpmc_2p2c_mops = bench::repeat([] {
             rigtorp::MPMCQueue<uint64_t> mpmc_2p_q(4096);
@@ -751,10 +702,6 @@ int main() {
         }
         res.latency = aggregate_10_runs(runs);
 
-        res.spsc_pipelined_mops = bench::repeat([] {
-            rigtorp::SPSCQueue<uint64_t> spsc_q(1024);
-            return bench_spsc_pipelined_throughput(spsc_q);
-        });
         res.bulk_batch32_mops = bench::repeat([] {
             rigtorp::SPSCQueue<uint64_t> bulk_q(4096);
             return bench_bulk_throughput(bulk_q);
@@ -778,10 +725,6 @@ int main() {
         }
         res.latency = aggregate_10_runs(runs);
 
-        res.spsc_pipelined_mops = bench::repeat([] {
-            moodycamel::ConcurrentQueue<uint64_t> spsc_q;
-            return bench_moodycamel_pipelined_throughput(spsc_q);
-        });
 
         res.mpmc_2p2c_mops = bench::repeat([] {
             moodycamel::ConcurrentQueue<uint64_t> mpmc_2p_q;
@@ -816,10 +759,6 @@ int main() {
         }
         res.latency = aggregate_10_runs(runs);
 
-        res.spsc_pipelined_mops = bench::repeat([] {
-            MutexDequeQueue<uint64_t> spsc_q(1024);
-            return bench_spsc_pipelined_throughput(spsc_q);
-        });
 
         res.mpmc_2p2c_mops = bench::repeat([] {
             MutexDequeQueue<uint64_t> mpmc_2p_q(4096);
@@ -838,6 +777,21 @@ int main() {
 
         results.push_back(res);
         std::cout << "      [DONE] std::mutex + std::deque" << std::endl;
+    }
+
+    // 1P:1C streaming, interleaved so that drift in machine state hits every
+    // queue alike. Each round runs all five once.
+    std::cout << "[1P:1C] Interleaved streaming throughput, " << bench::kThroughputRuns << " rounds..." << std::endl;
+    for (size_t r = 0; r < bench::kThroughputRuns; ++r) {
+        { mpmc::RingBuffer<uint64_t, 1024> q;     results[0].pipe_runs.push_back(bench_spsc_pipelined_throughput(q)); }
+        { rigtorp::MPMCQueue<uint64_t> q(1024);    results[1].pipe_runs.push_back(bench_spsc_pipelined_throughput(q)); }
+        { rigtorp::SPSCQueue<uint64_t> q(1024);    results[2].pipe_runs.push_back(bench_spsc_pipelined_throughput(q)); }
+        { moodycamel::ConcurrentQueue<uint64_t> q; results[3].pipe_runs.push_back(bench_moodycamel_pipelined_throughput(q)); }
+        { MutexDequeQueue<uint64_t> q(1024);       results[4].pipe_runs.push_back(bench_spsc_pipelined_throughput(q)); }
+    }
+    for (auto& r : results) {
+        size_t next = 0;
+        r.spsc_pipelined_mops = bench::repeat([&] { return r.pipe_runs[next++].mops; });
     }
 
     // ── Table 1: Paced True One-Way Handoff Latency ─────────────────────────
@@ -889,5 +843,15 @@ int main() {
                   << std::setw(24) << cell(r.bulk_batch32_mops) << "\n";
     }
 
+    // Table 3: every 1P:1C run with the occupancy it settled at (capacity 1024;
+    // moodycamel is unbounded).
+    std::cout << "\n\nTABLE 3: 1P:1C RUNS, sorted by throughput: M ops/s @ mean queue occupancy\n";
+    for (auto& r : results) {
+        auto runs = r.pipe_runs;
+        std::sort(runs.begin(), runs.end(), [](const PipeRun& a, const PipeRun& b) { return a.mops < b.mops; });
+        std::printf("%-30s", r.name.c_str());
+        for (const auto& p : runs) std::printf(" %.0f@%.0f", p.mops, p.occupancy);
+        std::printf("\n");
+    }
     return 0;
 }

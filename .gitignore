@@ -56,3 +56,6 @@ perf.data.old
 .DS_Store
 Thumbs.db
 desktop.ini
+
+# Local notes
+docs/mpmc-guide.html
