@@ -193,6 +193,7 @@ void benchmark_padding_ablations() {
     std::cout << "               Config 1: 64B Slot  /  64B Head-Tail Alignment (Baseline)\n";
     std::cout << "               Config 2: 64B Slot  / 128B Head-Tail Separation\n";
     std::cout << "               Config 3: 128B Slot / 128B Head-Tail Separation\n";
+    std::cout << "               Config 4:  32B Slot /  64B Head-Tail (two slots per line)\n";
     std::cout << "========================================================================\n";
 
     constexpr size_t RUNS = 10;
@@ -224,10 +225,19 @@ void benchmark_padding_ablations() {
     }
     AggregatedStats c3_agg = aggregate_runs(c3_runs);
 
+    // Config 4: 32B slot (smallest that holds the 24-byte message), 64B head/tail
+    std::vector<PercentileStats> c4_runs;
+    for (size_t r = 0; r < RUNS; ++r) {
+        RingBuffer<LatencyMessage, 1024, 32, 64> q;
+        c4_runs.push_back(run_one_way_latency_pass<false>(q, WARMUP, SAMPLES, neg_dummy));
+    }
+    AggregatedStats c4_agg = aggregate_runs(c4_runs);
+
     std::cout << "--- 10-Run Aggregated Latency Across Padding Configurations ---\n";
     print_aggregated("Config 1 (64B Slot / 64B HT):", c1_agg);
     print_aggregated("Config 2 (64B Slot / 128B HT):", c2_agg);
     print_aggregated("Config 3 (128B Slot / 128B HT):", c3_agg);
+    print_aggregated("Config 4 (32B Slot / 64B HT):", c4_agg);
 
 }
 
@@ -400,9 +410,14 @@ void benchmark_primitives() {
     measure_primitive("this_thread::yield", [] { std::this_thread::yield(); });
 }
 
-int main() {
+int main(int argc, char** argv) {
     std::cout << "MPMC ring buffer pinned benchmarks\n";
     bench::print_host();
+    // `bench_pinned padding` runs only the padding and slot-size ablation.
+    if (argc > 1 && std::string(argv[1]) == "padding") {
+        benchmark_padding_ablations();
+        return 0;
+    }
 
     benchmark_one_way_latency_suite();
     benchmark_padding_ablations();

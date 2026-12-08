@@ -1,0 +1,19 @@
+MPMC ring buffer pinned benchmarks
+Physical cores available (logical CPU ids): 0 2 4 6 8 10 12 14
+Measured TSC period: 0.434028 ns/tick (2.3040 GHz)
+Estimated clock of physical core 0: 5.22 GHz
+Estimated clock of physical core 1: 5.26 GHz
+
+
+========================================================================
+ [BENCHMARK 2] Split Padding Ablation: Spatial Prefetcher Interference
+               Config 1: 64B Slot  /  64B Head-Tail Alignment (Baseline)
+               Config 2: 64B Slot  / 128B Head-Tail Separation
+               Config 3: 128B Slot / 128B Head-Tail Separation
+               Config 4:  32B Slot /  64B Head-Tail (two slots per line)
+========================================================================
+--- 10-Run Aggregated Latency Across Padding Configurations ---
+  Config 1 (64B Slot / 64B HT): p50: 264.0t (114.6ns) [216.0-304.0t] | p90: 304.0t (131.9ns) | p99: 320.0t (138.9ns) | p99.9: 352.0t (152.8ns) | Worst Max: 931961.0t (404.5µs)
+  Config 2 (64B Slot / 128B HT):p50: 256.0t (111.1ns) [232.0-288.0t] | p90: 304.0t (131.9ns) | p99: 320.0t (138.9ns) | p99.9: 344.0t (149.3ns) | Worst Max: 58087.0t (25.2µs)
+  Config 3 (128B Slot / 128B HT):p50: 216.0t (93.8ns) [216.0-224.0t] | p90: 304.0t (131.9ns) | p99: 320.0t (138.9ns) | p99.9: 336.0t (145.8ns) | Worst Max: 50991.0t (22.1µs)
+  Config 4 (32B Slot / 64B HT): p50: 232.0t (100.7ns) [232.0-240.0t] | p90: 288.0t (125.0ns) | p99: 304.0t (131.9ns) | p99.9: 320.0t (138.9ns) | Worst Max: 85021.0t (36.9µs)

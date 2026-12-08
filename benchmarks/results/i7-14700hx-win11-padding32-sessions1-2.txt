@@ -1,0 +1,14 @@
+bench_pinned padding: Config lines only, copied verbatim from two earlier sessions on 9 Dec 2026
+(the full output of the third session is in i7-14700hx-win11-padding32-run1.txt)
+
+Session 1
+  Config 1 (64B Slot / 64B HT): p50: 288.0t (125.0ns) [248.0-304.0t] | p90: 320.0t (138.9ns) | p99: 320.0t (138.9ns) | p99.9: 336.0t (145.8ns) | Worst Max: 36559.0t (15.9µs)
+  Config 2 (64B Slot / 128B HT):p50: 272.0t (118.1ns) [224.0-288.0t] | p90: 304.0t (131.9ns) | p99: 320.0t (138.9ns) | p99.9: 336.0t (145.8ns) | Worst Max: 79947.0t (34.7µs)
+  Config 3 (128B Slot / 128B HT):p50: 224.0t (97.2ns) [216.0-232.0t] | p90: 304.0t (131.9ns) | p99: 320.0t (138.9ns) | p99.9: 336.0t (145.8ns) | Worst Max: 26073.0t (11.3µs)
+  Config 4 (32B Slot / 64B HT): p50: 240.0t (104.2ns) [232.0-240.0t] | p90: 304.0t (131.9ns) | p99: 320.0t (138.9ns) | p99.9: 320.0t (138.9ns) | Worst Max: 6333665.0t (2749.0µs)
+
+Session 2
+  Config 1 (64B Slot / 64B HT): p50: 288.0t (125.0ns) [256.0-304.0t] | p90: 320.0t (138.9ns) | p99: 320.0t (138.9ns) | p99.9: 336.0t (145.8ns) | Worst Max: 176359.0t (76.5µs)
+  Config 2 (64B Slot / 128B HT):p50: 272.0t (118.1ns) [208.0-288.0t] | p90: 304.0t (131.9ns) | p99: 320.0t (138.9ns) | p99.9: 352.0t (152.8ns) | Worst Max: 1228243.0t (533.1µs)
+  Config 3 (128B Slot / 128B HT):p50: 288.0t (125.0ns) [288.0-304.0t] | p90: 304.0t (131.9ns) | p99: 320.0t (138.9ns) | p99.9: 376.0t (163.2ns) | Worst Max: 133405.0t (57.9µs)
+  Config 4 (32B Slot / 64B HT): p50: 232.0t (100.7ns) [216.0-240.0t] | p90: 288.0t (125.0ns) | p99: 304.0t (131.9ns) | p99.9: 320.0t (138.9ns) | Worst Max: 218657.0t (94.9µs)
