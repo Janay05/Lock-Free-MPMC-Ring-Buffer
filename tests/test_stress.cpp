@@ -18,7 +18,7 @@ using namespace mpmc;
 // This forces the queue to wrap around 62,500 full circular laps in milliseconds.
 // Proves that sequence counter transitions (seq = pos -> pos + 1 -> pos + Capacity)
 // never drift, desynchronize, or suffer ABA degradation.
-template <uint32_t MaxBackoff>
+template <uint32_t MaxBackoff, std::size_t SlotAlign = 64>
 void test_rapid_laps_wrap_around() {
     std::cout << "[STRESS TEST 1] Rapid Laps & Sequence Invariant (Capacity = 16, 62,500 laps)...\n";
 
@@ -28,7 +28,8 @@ void test_rapid_laps_wrap_around() {
     constexpr size_t CONSUMERS       = 4;
     constexpr size_t N_PER_PRODUCER  = TOTAL_MESSAGES / PRODUCERS;
 
-    RingBuffer<uint64_t, TINY_CAPACITY, 64, 64, MaxBackoff> rb;
+    RingBuffer<uint64_t, TINY_CAPACITY, SlotAlign, 64, MaxBackoff> rb;
+    std::cout << "  - Slot size: " << sizeof(typename decltype(rb)::SlotType) << " bytes\n";
 
     std::vector<std::vector<uint64_t>> producer_payloads(PRODUCERS);
     for (size_t p = 0; p < PRODUCERS; ++p) {
@@ -269,6 +270,65 @@ void test_pool_lifecycle_chaos() {
     std::cout << "  [PASS] ObjectPool + RingBuffer lifecycle verified.\n";
 }
 
+// Test 4: Bulk operations on compact (16-byte) slots, where four slots share a
+// cache line. 4 producers and 4 consumers move random-sized batches through a
+// 16-slot queue; every value must arrive exactly once.
+void test_compact_bulk_wrap_around() {
+    std::cout << "[STRESS TEST 4] Compact slots, bulk ops, 4P:4C on 16 slots...\n";
+    constexpr size_t PRODUCERS = 4, CONSUMERS = 4, N_PER_P = 500'000;
+    constexpr size_t TOTAL = PRODUCERS * N_PER_P;
+    CompactRingBuffer<uint64_t, 16> rb;
+    static_assert(sizeof(decltype(rb)::SlotType) == 16);
+
+    std::atomic<bool> start_gate{false};
+    std::atomic<size_t> total_consumed{0};
+    std::vector<std::vector<uint64_t>> got(CONSUMERS);
+    std::vector<std::thread> threads;
+    for (size_t p = 0; p < PRODUCERS; ++p) {
+        threads.emplace_back([&, p]() {
+            std::mt19937 rng(static_cast<unsigned>(p + 1));
+            uint64_t buf[32];
+            while (!start_gate.load(std::memory_order_acquire)) cache::cpu_relax();
+            for (size_t i = 0; i < N_PER_P;) {
+                size_t n = std::min<size_t>(1 + rng() % 32, N_PER_P - i);
+                for (size_t j = 0; j < n; ++j) buf[j] = (p + 1) * 10'000'000ULL + i + j;
+                size_t off = 0;
+                while (off < n) {
+                    size_t sent = rb.try_enqueue_bulk(buf + off, n - off);
+                    if (sent == 0) cache::cpu_relax();
+                    off += sent;
+                }
+                i += n;
+            }
+        });
+    }
+    for (size_t c = 0; c < CONSUMERS; ++c) {
+        threads.emplace_back([&, c]() {
+            std::mt19937 rng(static_cast<unsigned>(100 + c));
+            uint64_t buf[32];
+            while (!start_gate.load(std::memory_order_acquire)) cache::cpu_relax();
+            while (total_consumed.load(std::memory_order_relaxed) < TOTAL) {
+                size_t n = rb.try_dequeue_bulk(buf, 1 + rng() % 32);
+                if (n == 0) { cache::cpu_relax(); continue; }
+                got[c].insert(got[c].end(), buf, buf + n);
+                total_consumed.fetch_add(n, std::memory_order_relaxed);
+            }
+        });
+    }
+    start_gate.store(true, std::memory_order_release);
+    for (auto& t : threads) t.join();
+
+    std::vector<uint64_t> all;
+    for (auto& g : got) all.insert(all.end(), g.begin(), g.end());
+    CHECK(all.size() == TOTAL);
+    std::sort(all.begin(), all.end());
+    for (size_t p = 0; p < PRODUCERS; ++p)
+        for (size_t i = 0; i < N_PER_P; ++i)
+            CHECK(all[p * N_PER_P + i] == (p + 1) * 10'000'000ULL + i);
+    CHECK(rb.empty_approx());
+    std::cout << "  [PASS] " << TOTAL << " items, each received exactly once.\n";
+}
+
 int main() {
     std::cout << "========================================================\n";
     std::cout << "     HFT Lock-Free MPMC Ring Buffer Stress & Chaos Suite\n";
@@ -276,8 +336,10 @@ int main() {
 
     test_rapid_laps_wrap_around<1>();
     test_rapid_laps_wrap_around<64>();
+    test_rapid_laps_wrap_around<1, 16>();  // compact slots: four per cache line
     test_asymmetric_jitter_chaos();
     test_pool_lifecycle_chaos();
+    test_compact_bulk_wrap_around();
 
     std::cout << "\n>>> ALL STRESS & CHAOS TESTS PASSED <<<\n";
     return 0;

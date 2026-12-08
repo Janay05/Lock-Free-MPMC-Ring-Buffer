@@ -431,4 +431,34 @@ private:
     }
 };
 
+// ─────────────────────────────────────────────────────────────────────────────
+// CompactRingBuffer: RingBuffer with the smallest power-of-two slot that holds
+// the 8-byte sequence plus T (16 B for a pointer or uint64_t, 32 B for a
+// 24-byte message) instead of one 64-byte cache line per slot.
+//
+// Several slots then share a cache line. On the i7-14700HX this was faster in
+// every throughput test (single-item and bulk, 1P1C and 4P4C; up to 3.3x for
+// 1P1C single items) and did not raise paced one-way latency; see
+// benchmarks/bench_slot_size.cpp and the README. The default RingBuffer keeps
+// 64-byte slots so published results stay reproducible.
+// ─────────────────────────────────────────────────────────────────────────────
+namespace detail {
+    template <typename T>
+    constexpr std::size_t compact_slot_size() noexcept {
+        std::size_t s = 16;
+        while (s < sizeof(std::atomic<std::size_t>) + sizeof(T)) s *= 2;
+        return s;
+    }
+} // namespace detail
+
+template <typename T = void*, std::size_t Capacity = 1024,
+          std::size_t IndexAlignment = kCacheLineSize,
+          uint32_t MaxBackoff = 1>
+using CompactRingBuffer =
+    RingBuffer<T, Capacity, detail::compact_slot_size<T>(), IndexAlignment, MaxBackoff>;
+
+static_assert(detail::compact_slot_size<void*>() == 16);
+static_assert(detail::compact_slot_size<char[24]>() == 32);
+static_assert(detail::compact_slot_size<char[56]>() == 64);
+
 } // namespace mpmc
