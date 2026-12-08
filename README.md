@@ -89,6 +89,24 @@ With an unpaced producer and consumer, a run does not settle at one speed. It fa
 
 No variant was consistently better. Lower figures in one session did not repeat in the other, and these variants run one after another rather than interleaved, so drift could explain the differences. An earlier session at a lower core clock favoured `pause` and 128-byte slots; that has not reproduced.
 
+### Slot size: 64 bytes vs compact (`CompactRingBuffer`)
+
+Each default slot fills a whole 64-byte line, even for an 8-byte payload. `CompactRingBuffer<T>` is the same queue with the smallest power-of-two slot that holds the sequence plus `T`: 16 bytes for a `uint64_t` or pointer, 32 bytes for a 24-byte message. `bench_slot_size` compares 64, 32 and 16-byte slots, with capacity 4096 and a `uint64_t` payload, over 11 runs each. Every run checks that each item arrived exactly once.
+
+| Throughput, M items/s (median, Windows / WSL2) | 64 B | 32 B | 16 B |
+|---|---|---|---|
+| 1P:1C, single items | 15.5 / 15.0 | 14.4 / 16.6 | 51.7 / 58.1 |
+| 1P:1C, bulk 64 | 306 / 347 | 335 / 382 | 510 / 473 |
+| 4P:4C, single items | 6.8 / 7.5 | 6.4 / 7.3 | 7.0 / 7.3 |
+| 4P:4C, bulk 64 | 149 / 130 | 237 / 204 | 332 / 271 |
+
+* **16-byte slots were faster or equal in every case.** With 64-byte slots, each item costs a cache-line transfer between cores; with 16-byte slots one transfer carries four items.
+* **4P:4C single items are the same with all three sizes.** Contention on `head_` and `tail_` dominates there, as in the scaling results above.
+* **Paced one-way latency was not worse.** It was measured with the 24-byte latency message, so the compact slot is 32 bytes (`bench_pinned padding`, Config 4). In three sessions, 32-byte slots gave a p50 of 104 / 101 / 101 ns, against 125 / 125 / 115 ns for 64-byte slots, with an equal p99. These configurations run one after another, so I claim only "not worse", not "faster".
+* **In a real pipeline:** in [itch-book](https://github.com/Janay05/itch-book), 16-byte slots made the NASDAQ ITCH pipeline 22% faster with one consumer thread.
+
+Results: `benchmarks/results/i7-14700hx-*-slotsize-run1.txt` and `i7-14700hx-win11-padding32-*.txt`.
+
 Measured primitive costs (p50, including about 12 ns of timer overhead): `pause` 43 ns (about 165 core cycles), `std::this_thread::yield()` 69-73 ns.
 
 ### Limitations
@@ -124,6 +142,7 @@ On modern x86-64 and ARM64 architectures, the L1 data cache operates in 64-byte 
                   Total: 8 + sizeof(T) + Pad = exactly 64 bytes
     ```
   * **Pointer + Pool Mode ($T > 56$ bytes)**: For large, variable, or polymorphic objects, the queue stores `T*` pointers paired with `ObjectPool<T>` pre-allocated slab memory.
+  * **Measured trade-off:** the false sharing this padding prevents did not show up in any benchmark here, and the padding cost throughput. `CompactRingBuffer` packs the slots (see *Slot size* above).
 * **Independent `head_` and `tail_`**: Producers contend on `head_` and consumers contend on `tail_`. They reside on distinct 64-byte cache lines separated by trailing padding (`char pad[56]`) to eliminate false sharing between enqueue and dequeue workers.
 
 ### 2. Dmitry Vyukov Sequence Ticket Handshake
