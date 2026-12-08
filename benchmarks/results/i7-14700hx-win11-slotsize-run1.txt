@@ -1,0 +1,22 @@
+Slot-size ablation, capacity 4096, uint64_t payload, 11 runs each (median [min-max])
+Physical cores available (logical CPU ids): 0 2 4 6 8 10 12 14
+Measured TSC period: 0.434028 ns/tick (2.3040 GHz)
+Estimated clock of physical core 0: 5.22 GHz
+Estimated clock of physical core 1: 5.28 GHz
+
+  1P1C single item        64 B slots: 15.5 [10.8-16.3] M items/s
+  1P1C single item        32 B slots: 14.4 [13.7-14.6] M items/s
+  1P1C single item        16 B slots: 51.7 [50.4-52.6] M items/s
+
+  1P1C bulk 64            64 B slots: 305.9 [295.3-315.2] M items/s
+  1P1C bulk 64            32 B slots: 335.3 [330.9-348.0] M items/s
+  1P1C bulk 64            16 B slots: 509.9 [462.4-514.9] M items/s
+
+  4P4C single item        64 B slots: 6.8 [6.0-8.5] M items/s
+  4P4C single item        32 B slots: 6.4 [6.1-8.1] M items/s
+  4P4C single item        16 B slots: 7.0 [6.3-7.4] M items/s
+
+  4P4C bulk 64            64 B slots: 148.7 [142.2-154.6] M items/s
+  4P4C bulk 64            32 B slots: 237.0 [213.1-245.0] M items/s
+  4P4C bulk 64            16 B slots: 331.7 [265.2-345.5] M items/s
+

@@ -41,6 +41,12 @@ if (CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
     target_link_libraries(bench_pinned PRIVATE -pthread)
 endif()
 
+add_executable(bench_slot_size benchmarks/bench_slot_size.cpp)
+target_link_libraries(bench_slot_size PRIVATE mpmc_queue)
+if (CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    target_link_libraries(bench_slot_size PRIVATE -pthread)
+endif()
+
 add_executable(bench_backoff benchmarks/bench_backoff.cpp)
 target_link_libraries(bench_backoff PRIVATE mpmc_queue)
 if (CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
